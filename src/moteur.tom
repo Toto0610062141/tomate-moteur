@@ -1,12 +1,19 @@
 unsafe module
 
 # ============================================================================
-# Tomate 2.0 — moteur d'échecs UCI écrit en TOM 1.6 (tomc 2.0.0)
+# Tomate 2.1 — moteur d'échecs UCI écrit en TOM 1.6 (tomc 2.0.0)
 # Auteur : généré par Vibe pour neonissart, décembre 2026
 #
 # v2.0 : logique de Stockfish 10 (port du source « rattle », GPL v3) pour
 # l'évaluation et la recherche ; le générateur de coups est celui de la v1.0.1
 # (validé par perft, inchangé).
+#
+# v2.1 : correction de deux fautes du portage d'évaluation —
+#   1. masque « camp » du roi asymétrique (rangs 1-5 vs 7-8) dans la sécurité
+#      du roi : rangs 1-5 pour Blanc, rangs 4-8 pour Noir, comme SF10 ;
+#   2. dépaquetage des scores tassés (mg/eg) : TOM tronque vers zéro, donc
+#      mg_of/eg_of étaient faux pour les scores packés négatifs (fuite de
+#      multiples de 65536 comme centipions bruts).
 #
 # Architecture :
 #   - échiquier en bitboards (12 x UInt64) + boîte aux lettres (64 cases)
@@ -1211,13 +1218,18 @@ def pk(mg: Int, eg: Int) -> Int:
     return mg + eg * 65536
 
 def mg_of(s: Int) -> Int:
-    let v = s % 65536
+    # extraction façon int16 C : reste "plancher" (TOM tronque vers zéro, donc
+    # on ramène d'abord le reste dans [0, 65536) avant le repli signé)
+    let mut v = s % 65536
+    if v < 0:
+        v = v + 65536
     if v >= 32768:
         return v - 65536
     return v
 
 def eg_of(s: Int) -> Int:
-    return s / 65536
+    # division plancher par 65536 (TOM tronque vers zéro : on corrige via mg_of)
+    return (s - mg_of(s)) / 65536
 
 def cst(t: Tables, i: Int) -> Int:
     return pk(t.cst_mg[i], t.cst_eg[i])
@@ -1944,9 +1956,11 @@ def eval_pieces(ev0: Eval, p: Pos, t: Tables, us: Int, pt: Int) -> EvRes:
 # ---------------------------------------------------------------------------
 def eval_roi(ev: Eval, p: Pos, t: Tables, us: Int) -> Int:
     let them = 1 - us
-    let mut camp: UInt = 0x0000FFFFFFFFFFFF
+    # camp du roi façon SF10 : rangs 1-5 pour Blanc, rangs 4-8 pour Noir
+    # (ALL ^ RANK_6 ^ RANK_7 ^ RANK_8 et symétrique)
+    let mut camp: UInt = 0x000000FFFFFFFFFF
     if us == 1:
-        camp = 0xFFFF000000000000
+        camp = 0xFFFFFFFFFF000000
     let ksq = indice_bit_faible(p.bb[5 + us * 6])
     let mut score = securite_roi(p, t, us)
     let flanc = t.flanc_roi[fichier(ksq)]
@@ -3550,7 +3564,7 @@ def executer(mots: Array[String], pos: Pos, t: Tables, tam: Tampon) -> Resultat:
     let n = array_len[String](mots)
     let cmd = mots[0]
     if cmd == "uci":
-        afficher("id name Tomate 2.0 (TOM 1.6, logique Stockfish 10)\n")
+        afficher("id name Tomate 2.1 (TOM 1.6, logique Stockfish 10)\n")
         afficher("id author Vibe pour neonissart\n")
         afficher("option name Hash type spin default 64 min 1 max 1024\n")
         afficher("uciok\n")

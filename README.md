@@ -1,4 +1,4 @@
-# Tomate 2.0 — moteur d'échecs UCI en TOM 1.6, logique Stockfish 10
+# Tomate 2.1 — moteur d'échecs UCI en TOM 1.6, logique Stockfish 10
 
 Moteur d'échecs complet écrit en TOM 1.6 (compilé par `tomc` 2.0.0). La version
 2.0 garde le **générateur de coups de la v1.0.1, validé par perft** (byte-identique),
@@ -65,6 +65,10 @@ Autres positions de test classiques :
   la direction), validé par perft.
 - **v2.0** : évaluation et recherche portées de Stockfish 10 (voir ci-dessus) ;
   le générateur de coups est inchangé.
+- **v2.1** : deux fautes du portage d'évaluation corrigées — masque « camp » du
+  roi asymétrique dans la sécurité du roi (rangs 1-5 / 4-8 comme SF10) et
+  dépaquetage mg/eg des scores tassés pour les valeurs négatives (division TOM
+  tronquée vers zéro). Générateur et recherche inchangés.
 
 ## Vérifications statiques effectuées avec tomc 2.0.0
 
