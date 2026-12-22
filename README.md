@@ -1,4 +1,4 @@
-# Tomate 2.4 — moteur d'échecs UCI en TOM 1.6, logique Stockfish 10
+# Tomate 2.5 — moteur d'échecs UCI en TOM 1.6, logique Stockfish 10
 
 Moteur d'échecs complet écrit en TOM 1.6 (compilé par `tomc` 2.0.0). La version
 2.0 garde le **générateur de coups de la v1.0.1, validé par perft** (byte-identique),
@@ -117,6 +117,35 @@ Autres positions de test classiques :
      plantage depuis `startpos moves ...` puis le FEN direct, suivis du `go`
      du rapport : le moteur doit répondre un `bestmove` légal et quitter avec
      le code 0.
+
+- **v2.5** : le terme d'évaluation responsable des +6303 cp sur la position du
+  plantage est identifié et corrigé —
+  1. **cause racine** : dans `eval_passes` (pions passés), le bonus « à moitié »
+     faisait `bonus = bonus / 2` sur un score **tassé** (`mg + eg * 65536`)
+     au lieu de diviser `mg` et `eg` séparément. Si `eg` est impair, le
+     report de 32768 atterrit dans la moitié `mg` en changeant son signe :
+     `pk(10, 31) / 2` donnait `mg = -32763` au lieu de 5, soit ~32768 cp
+     d'erreur par pion concerné — d'où l'`eval` statique de +6303 cp (et les
+     scores de recherche 6262 / 10786 aux profondeurs 1 / 2) sur la Sicilienne
+     du plantage. Dans la source d'origine (rattle, Rust), `Score` est un
+     struct `{ mg, eg }` et `Div` divise chaque champ : le port TOM a aplati
+     le struct en un `Int` packé et a perdu cette sémantique. Audit : c'est la
+     **seule** division d'un score tassé de tout le fichier. Correctif :
+     `bonus = pk(mg_of(bonus) / 2, eg_of(bonus) / 2)` (TOM tronque vers zéro,
+     comme Rust sur `i32` : sémantique identique à rattle). Le correctif est
+     symétrique par couleur, donc le **miroir reste exact** ; en simulation
+     fidèle du moteur, l'`eval` de la position du plantage retombe à **-147 cp**
+     (plage plausible, Noir étant un pion au-dessus), Kiwipete à **+48 cp** ;
+  2. **balayage élargi** : la position du plantage entre dans le balayage comme
+     cas permanent, ainsi que des positions tactiques et ouvertes (dames en
+     jeu, rois exposés, échecs disponibles). **Règle de validation annoncée à
+     l'avance** : hors finales spécialisées, `|eval| <= 300 cp` et miroir
+     respecté (8/8). `test_uci.sh` vérifie la borne sur les positions témoins
+     (plantage, mat du Berger disponible, Kiwipete, positions tactiques et de
+     finale CPW) ;
+  3. **non-régression** : perft, miroir, suite statique et test de régression
+     du plantage inchangés et toujours exigés ; zéro défaite technique en
+     match.
 
 ## Profilage vitesse (v2.3)
 

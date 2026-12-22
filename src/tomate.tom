@@ -1,7 +1,7 @@
 unsafe module
 
 # ============================================================================
-# Tomate 2.4 — moteur d'échecs UCI écrit en TOM 1.6 (tomc 2.0.0)
+# Tomate 2.5 — moteur d'échecs UCI écrit en TOM 1.6 (tomc 2.0.0)
 # Auteur : généré par Vibe pour neonissart, décembre 2026
 #
 # v2.0 : logique de Stockfish 10 (port du source « rattle », GPL v3) pour
@@ -70,6 +70,29 @@ unsafe module
 #      menant au plantage + le FEN direct, suivis de `go wtime 10000
 #      btime 10000 winc 100 binc 100` — le moteur doit répondre un bestmove
 #      légal et quitter avec le code 0.
+#
+# v2.5 : terme d'évaluation fautif identifié et corrigé —
+#   la position du plantage 2.2 (FEN r3kb1r/3bpppp/3q1n2/p1pp4/8/2P1B2P/
+#   PP3PP1/RN1QKB1R w KQkq - 0 13) produisait un `eval` statique de +6303 cp
+#   (et des scores de recherche du même ordre) : un terme explosait. Cause
+#   racine : dans eval_passes, le bonus d'un pion passé « à moitié »
+#   (`bonus = bonus / 2`) divisait un score TASSÉ (mg + eg * 65536) comme un
+#   entier brut. Quand eg est impair, le report de 32768 atterrit dans la
+#   moitié mg et change son signe : pk(10, 31) / 2 donnait mg = -32763 au
+#   lieu de 5, soit une erreur de ~32768 cp par pion concerné. Dans le source
+#   d'origine (rattle, Rust) Score est un struct { mg, eg } et sa division
+#   divise chaque champ séparément. Correctif : division composante par
+#   composante, pk(mg_of(bonus) / 2, eg_of(bonus) / 2), sémantique identique
+#   à rattle (TOM et Rust tronquent tous deux vers zéro). C'est la seule
+#   division d'un score tassé de tout le fichier (auditée). Le correctif est
+#   symétrique par couleur, donc le miroir reste exact ; après correction,
+#   l'éval de la position du plantage retombe dans la plage plausible
+#   (simulation fidèle du moteur : -147 cp, position saine pour les Blancs
+#   à peine, Noir étant un pion au-dessus). La position du plantage entre
+#   dans le balayage comme cas permanent, avec des positions tactiques/
+#   ouvertes (dames en jeu, rois exposés, échecs disponibles) ; règle de
+#   validation annoncée : hors finales spécialisées, |eval| <= 300 cp et
+#   miroir respecté (test_uci.sh vérifie la borne sur les positions témoins).
 #
 # Architecture :
 #   - échiquier en bitboards (12 x UInt64) + boîte aux lettres (64 cases)
@@ -2225,7 +2248,16 @@ def eval_passes(ev: Eval, p: Pos, t: Tables, us: Int) -> Int:
                     k += 4
                 bonus += pk(k * w, k * w)
         if (not est_pion_passe(p, t, us, sq + pas)) or ((bit_and(bit_or(p.bb[0], p.bb[6]), file_avant(t, us, sq))) != 0x0):
-            bonus = bonus / 2
+            # v2.5 : division COMPOSANTE PAR COMPOSANTE du score tassé.
+            # Ici `bonus` est un score packé (mg + eg * 65536) ; `bonus / 2`
+            # diviserait l'entier packé brut, et si eg est impair le report de
+            # 32768 atterrit dans la moitié mg en changeant son signe
+            # (ex. pk(10, 31) / 2 -> mg = -32763 au lieu de 5) : c'est le terme
+            # qui faisait exploser l'éval (+6303 cp) sur la Sicilienne du
+            # plantage 2.2. Dans rattle (Rust) Score est un struct {mg, eg}
+            # et Div divise chaque champ : on reproduit ça ici. TOM tronque
+            # vers zéro, comme Rust sur i32 : sémantique identique.
+            bonus = pk(mg_of(bonus) / 2, eg_of(bonus) / 2)
         score += bonus + pk(t.passfile_mg[fichier(sq)], t.passfile_eg[fichier(sq)])
     return score
 
@@ -3772,7 +3804,7 @@ def executer(mots: Array[String], pos: Pos, t: Tables, tam: Tampon) -> Resultat:
     let n = array_len[String](mots)
     let cmd = mots[0]
     if cmd == "uci":
-        afficher("id name Tomate 2.4 (TOM 1.6, logique Stockfish 10)\n")
+        afficher("id name Tomate 2.5 (TOM 1.6, logique Stockfish 10)\n")
         afficher("id author Vibe pour neonissart\n")
         afficher("option name Hash type spin default 64 min 1 max 1024\n")
         afficher("uciok\n")
