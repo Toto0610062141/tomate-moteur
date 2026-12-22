@@ -1,4 +1,4 @@
-# Tomate 2.3 — moteur d'échecs UCI en TOM 1.6, logique Stockfish 10
+# Tomate 2.4 — moteur d'échecs UCI en TOM 1.6, logique Stockfish 10
 
 Moteur d'échecs complet écrit en TOM 1.6 (compilé par `tomc` 2.0.0). La version
 2.0 garde le **générateur de coups de la v1.0.1, validé par perft** (byte-identique),
@@ -92,6 +92,29 @@ Autres positions de test classiques :
   4. **vitesse mesurée puis optimisée** : quiescence en une seule génération de
      coups (au lieu de deux) à `qd == 0`, et commande `bench` sur positions
      témoins pour chiffrer les nœuds/s avant/après.
+
+- **v2.4** : plus aucun plantage TOM-RUN-001 (débordement `Int`) en recherche —
+  1. **cause racine** : la boucle d'aspiration de la racine (`chercher`) faisait
+     `delta += delta / 4 + 5` sans plafond. Quand le score reste hors de la
+     fenêtre (score de mat >= `VAL_INF` après ajustement TT), la boucle
+     resserre indéfiniment : delta dépasse 2^63 en ~180 itérations et
+     l'arithmétique vérifiée de TOM stoppe le processus (code 101). Reproduction
+     exacte : Sicilienne du match 40 parties, 24e demi-coup, FEN
+     `r3kb1r/3bpppp/3q1n2/p1pp4/8/2P1B2P/PP3PP1/RN1QKB1R w KQkq - 0 13`,
+     `go wtime 10000 btime 10000 winc 100 binc 100` ->
+     `moteur.tom:3364 TOM-RUN-001: 8083267697089216093 + 2020816924272304028`.
+     Correctif : `delta` plafonné à 64004 (au-delà la fenêtre est pleine, donc
+     inutile) et sortie de boucle quand la fenêtre est déjà pleine du côté du
+     score : la boucle termine toujours, toutes les additions d'ici restent
+     < 100 000 ;
+  2. **audit des autres accumulateurs** : `perft` accumule de façon saturante
+     (borne 9e18), les durées et nœuds lus dans `go` sont bornés (1 h, 1e15)
+     avant tout calcul d'échéance ; les hachages Zobrist sont en `UInt`
+     (xor + décalages < 64, aucun débordement possible par construction) ;
+  3. **test de non-régression** : `test_uci.sh` rejoue la partie complète du
+     plantage depuis `startpos moves ...` puis le FEN direct, suivis du `go`
+     du rapport : le moteur doit répondre un `bestmove` légal et quitter avec
+     le code 0.
 
 ## Profilage vitesse (v2.3)
 

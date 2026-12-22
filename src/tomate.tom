@@ -1,7 +1,7 @@
 unsafe module
 
 # ============================================================================
-# Tomate 2.3 — moteur d'échecs UCI écrit en TOM 1.6 (tomc 2.0.0)
+# Tomate 2.4 — moteur d'échecs UCI écrit en TOM 1.6 (tomc 2.0.0)
 # Auteur : généré par Vibe pour neonissart, décembre 2026
 #
 # v2.0 : logique de Stockfish 10 (port du source « rattle », GPL v3) pour
@@ -47,6 +47,27 @@ unsafe module
 #   4. vitesse : la quiescence (qd == 0) ne génère plus deux fois les coups
 #      légaux (une seule génération, partition captures/échecs calmes), et
 #      commande `bench` sur positions témoins pour mesurer les nœuds/s.
+#
+# v2.4 : plus aucun TOM-RUN-001 (débordement Int) en recherche —
+#   1. cause racine du plantage reproductible (Sicilienne du match 40 parties,
+#      24e demi-coup, FEN r3kb1r/3bpppp/3q1n2/p1pp4/8/2P1B2P/PP3PP1/RN1QKB1R
+#      w KQkq - 0 13) : la boucle d'aspiration de la racine faisait
+#      `delta += delta / 4 + 5` SANS plafond ; quand le score reste hors
+#      fenêtre (score de mat >= VAL_INF après ajustement TT), la boucle
+#      resserre indéfiniment et delta dépasse 2^63 en ~180 itérations
+#      (8083267697089216093 + 2020816924272304028) : TOM, arithmétique
+#      vérifiée, stoppe le processus (code 101). Correctif : delta plafonné
+#      à 64004 (fenêtre pleine au-delà, donc inutile) et sortie de boucle
+#      quand la fenêtre est déjà pleine du côté du score — la boucle
+#      termine toujours, et toutes les additions d'ici restent < 100 000 ;
+#   2. audit des autres accumulateurs Int : perft accumule de façon
+#      saturante (borne 9e18), et les durées/nœuds lus dans `go` sont
+#      bornés (1 h, 1e15 nœuds) avant tout calcul d'échéance ; les hachages
+#      (UInt) ne débordent jamais par construction (xor/décalages < 64) ;
+#   3. test de non-régression ajouté dans test_uci.sh : la partie complète
+#      menant au plantage + le FEN direct, suivis de `go wtime 10000
+#      btime 10000 winc 100 binc 100` — le moteur doit répondre un bestmove
+#      légal et quitter avec le code 0.
 #
 # Architecture :
 #   - échiquier en bitboards (12 x UInt64) + boîte aux lettres (64 cases)
@@ -1218,7 +1239,13 @@ def perft(p: Pos, t: Tables, prof: Int) -> Int:
     let mut total = 0
     for c in coups:
         let q = faire(p, c, t)
-        total += perft(q, t, prof - 1)
+        let n = perft(q, t, prof - 1)
+        # v2.4 : accumulation saturante — un perft insensé ne doit jamais
+        # mourir par TOM-RUN-001 (débordement de Int)
+        if total <= 9000000000000000000 - n:
+            total += n
+        else:
+            total = 9000000000000000000
     return total
 
 # ---------------------------------------------------------------------------
@@ -3447,15 +3474,31 @@ def chercher(p: Pos, t: Tables, tam: Tampon, prof_max: Int) -> Coup:
             if cfg_lire(tam, CFG_ARRET()) == 1:
                 break
             if best_value <= alpha:
+                if alpha <= -VAL_INF():
+                    # v2.4 : fenêtre déjà ouverte au maximum vers le bas et
+                    # score toujours <= alpha (cas mat) : resserrer ne change
+                    # rien, on sort au lieu de tourner en rond
+                    break
                 beta = (alpha + beta) / 2
                 alpha = max2(best_value - delta, -VAL_INF())
                 failed_high = 0
             elif best_value >= beta:
+                if beta >= VAL_INF():
+                    # v2.4 : idem vers le haut (score >= VAL_INF, mat ajusté
+                    # depuis la TT) : la fenêtre est pleine, on sort
+                    break
                 beta = min2(best_value + delta, VAL_INF())
                 failed_high += 1
             else:
                 break
-            delta += delta / 4 + 5
+            # v2.4 : delta plafonné à 2 * VAL_INF + 2 — au-delà la fenêtre est
+            # de toute façon pleine ; la croissance reste ainsi bornée
+            # (delta < 100 000) et aucune addition d'ici ne peut déborder de
+            # Int (TOM-RUN-001), même après des centaines de réouvertures
+            if delta < 64004:
+                delta += delta / 4 + 5
+            else:
+                delta = 64004
         if cfg_lire(tam, CFG_ARRET()) == 0:
             # profondeur terminée : on fige le meilleur coup de CETTE profondeur
             trier_root(tam)
@@ -3645,6 +3688,23 @@ def cmd_go(mots: Array[String], pos: Pos, t: Tables, tam: Tampon) -> Coup:
         elif m == "infinite":
             movetime = 300000
         i += 1
+    # v2.4 : les durées lues dans `go` sont bornées (1 h max par champ, 1e15
+    # nœuds max) : ainsi `debut + ms * 3/4 * 1000000` et tous les calculs de
+    # durée restent loin de 2^63, quelle que soit la valeur envoyée par
+    # l'arbitre (un wtime énorme ne doit pas tuer le processus par
+    # TOM-RUN-001)
+    if movetime > 3600000:
+        movetime = 3600000
+    if wtime > 3600000:
+        wtime = 3600000
+    if btime > 3600000:
+        btime = 3600000
+    if winc > 3600000:
+        winc = 3600000
+    if binc > 3600000:
+        binc = 3600000
+    if nodes > 1000000000000000:
+        nodes = 1000000000000000
     if prof_max < 1:
         prof_max = 1
     if prof_max > 64:
@@ -3705,7 +3765,7 @@ def executer(mots: Array[String], pos: Pos, t: Tables, tam: Tampon) -> Resultat:
     let n = array_len[String](mots)
     let cmd = mots[0]
     if cmd == "uci":
-        afficher("id name Tomate 2.3 (TOM 1.6, logique Stockfish 10)\n")
+        afficher("id name Tomate 2.4 (TOM 1.6, logique Stockfish 10)\n")
         afficher("id author Vibe pour neonissart\n")
         afficher("option name Hash type spin default 64 min 1 max 1024\n")
         afficher("uciok\n")
