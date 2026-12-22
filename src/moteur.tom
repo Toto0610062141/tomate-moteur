@@ -1,7 +1,7 @@
 unsafe module
 
 # ============================================================================
-# Tomate 2.1 — moteur d'échecs UCI écrit en TOM 1.6 (tomc 2.0.0)
+# Tomate 2.2 — moteur d'échecs UCI écrit en TOM 1.6 (tomc 2.0.0)
 # Auteur : généré par Vibe pour neonissart, décembre 2026
 #
 # v2.0 : logique de Stockfish 10 (port du source « rattle », GPL v3) pour
@@ -14,6 +14,18 @@ unsafe module
 #   2. dépaquetage des scores tassés (mg/eg) : TOM tronque vers zéro, donc
 #      mg_of/eg_of étaient faux pour les scores packés négatifs (fuite de
 #      multiples de 65536 comme centipions bruts).
+#
+# v2.2 : fiabilité —
+#   1. pile des hachages devenue une vraie pile (push à l'entrée de chaque
+#      nœud, pop en sortie) : est_nulle comparait sinon des nœuds visités
+#      récemment au lieu des ancêtres, donc les répétitions n'étaient jamais
+#      détectées et les chaînes d'échecs (extension +1) explosaient dans les
+#      finales dame contre roi (blocage en a1/h1) ;
+#   2. horloge vérifiée tous les 1024 nœuds (au lieu de 2048) et marge de
+#      sécurité de 25 % sur le temps alloué ; meilleur coup de la dernière
+#      profondeur terminée toujours disponible comme repli ;
+#   3. ST_EXCL initialisé à -1 à la racine : l'entrée TT de la racine était
+#      jamais écrite (excl == 0), donc la PV extraite de la TT était vide.
 #
 # Architecture :
 #   - échiquier en bitboards (12 x UInt64) + boîte aux lettres (64 cases)
@@ -2589,7 +2601,7 @@ def tt_sonder(tam: Tampon, h: UInt, prof: Int, alpha: Int, beta: Int, ply: Int) 
 def verifier_temps(tam: Tampon) -> Bool:
     let n = cfg_lire(tam, CFG_NOEUDS()) + 1
     cfg_ecrire(tam, CFG_NOEUDS(), n)
-    if (n % 2048) == 0:
+    if (n % 1024) == 0:
         let lim = cfg_lire(tam, CFG_LIMITE_NS())
         if (lim > 0) and (monotonic_ns() >= lim):
             cfg_ecrire(tam, CFG_ARRET(), 1)
@@ -2778,7 +2790,13 @@ def maj_stats_captures(tam: Tampon, p: Pos, best: Coup, captures: Array[Int], bo
 # Quiescence (qsearch de SF10)
 # ---------------------------------------------------------------------------
 def quiescence(p: Pos, t: Tables, tam: Tampon, alpha0: Int, beta: Int, ply: Int, qd: Int, pv_node: Bool) -> Int:
+    # enveloppe : la pile des hachages doit être une vraie pile (chemin courant)
     pile_push(tam, p.hash)
+    let v = quiescence_corps(p, t, tam, alpha0, beta, ply, qd, pv_node)
+    pile_pop(tam)
+    return v
+
+def quiescence_corps(p: Pos, t: Tables, tam: Tampon, alpha0: Int, beta: Int, ply: Int, qd: Int, pv_node: Bool) -> Int:
     let mut alpha = alpha0
     let old_alpha = alpha0
     let us = p.cote
@@ -2945,13 +2963,19 @@ def quiescence(p: Pos, t: Tables, tam: Tampon, alpha0: Int, beta: Int, ply: Int,
 # Recherche principale (negamax alpha-bêta façon search.cpp de SF10)
 # ---------------------------------------------------------------------------
 def negamax(p: Pos, t: Tables, tam: Tampon, prof: Int, alpha0: Int, beta0: Int, ply: Int, pv_node: Bool, cut_node: Bool) -> Int:
+    # enveloppe : push/pop de la pile pour que est_nulle voie les vrais ancêtres
+    if prof < 1:
+        return quiescence(p, t, tam, alpha0, beta0, ply, 0, pv_node)
+    pile_push(tam, p.hash)
+    let v = negamax_corps(p, t, tam, prof, alpha0, beta0, ply, pv_node, cut_node)
+    pile_pop(tam)
+    return v
+
+def negamax_corps(p: Pos, t: Tables, tam: Tampon, prof: Int, alpha0: Int, beta0: Int, ply: Int, pv_node: Bool, cut_node: Bool) -> Int:
     let us = p.cote
     let root_node = pv_node and (ply == 0)
     if verifier_temps(tam):
         return 0
-    if prof < 1:
-        return quiescence(p, t, tam, alpha0, beta0, ply, 0, pv_node)
-    pile_push(tam, p.hash)
     let mut alpha = alpha0
     let mut beta = beta0
     if not root_node:
@@ -3271,8 +3295,8 @@ def trier_root(tam: Tampon):
         i += 1
 
 def chercher(p: Pos, t: Tables, tam: Tampon, prof_max: Int) -> Coup:
-    pile_raz(tam)
-    pile_push(tam, p.hash)
+    # la pile conserve l'historique de la partie ; la racine est poussée par
+    # l'enveloppe negamax (ply 0) et dépilée en sortie de boucle
     let mut i = 0
     while i < 8:
         stack_ecrire(tam, i, ST_CONT(), 0)
@@ -3280,6 +3304,7 @@ def chercher(p: Pos, t: Tables, tam: Tampon, prof_max: Int) -> Coup:
         stack_ecrire(tam, i, ST_STAT(), 0)
         stack_ecrire(tam, i, ST_MCOUNT(), 0)
         stack_ecrire(tam, i, ST_CUR(), -1)
+        stack_ecrire(tam, i, ST_EXCL(), -1)
         i += 1
     cfg_ecrire(tam, CFG_NMP_PLY(), 0)
     cfg_ecrire(tam, CFG_NMP_COUL(), 0)
@@ -3287,11 +3312,11 @@ def chercher(p: Pos, t: Tables, tam: Tampon, prof_max: Int) -> Coup:
     cfg_ecrire(tam, CFG_ARRET(), 0)
     cfg_ecrire(tam, CFG_SEL(), 0)
     cfg_ecrire(tam, CFG_PREV(), 0)
+    cfg_ecrire(tam, CFG_MEILLEUR(), -1)
     let coups = coups_legaux(p, t, false)
     let rn = array_len[Coup](coups)
     cfg_ecrire(tam, CFG_ROOT_N(), rn)
     if rn == 0:
-        cfg_ecrire(tam, CFG_MEILLEUR(), -1)
         return Coup(-1, -1, -1, 0)
     let mut i2 = 0
     while i2 < rn:
@@ -3338,6 +3363,9 @@ def chercher(p: Pos, t: Tables, tam: Tampon, prof_max: Int) -> Coup:
                 break
             delta += delta / 4 + 5
         if cfg_lire(tam, CFG_ARRET()) == 0:
+            # profondeur terminée : on fige le meilleur coup de CETTE profondeur
+            trier_root(tam)
+            cfg_ecrire(tam, CFG_MEILLEUR(), root_lire(tam, 0))
             cfg_ecrire(tam, CFG_PREV(), best_value)
             afficher_info(tam, p, t, depth, best_value, debut)
         if cfg_lire(tam, CFG_ARRET()) == 1:
@@ -3346,7 +3374,11 @@ def chercher(p: Pos, t: Tables, tam: Tampon, prof_max: Int) -> Coup:
             break
         depth += 1
     trier_root(tam)
-    let best = root_lire(tam, 0)
+    # repli : meilleur coup de la dernière profondeur terminée, sinon le
+    # meilleur score partiel (ou le premier coup légal) — jamais de vide
+    let mut best = cfg_lire(tam, CFG_MEILLEUR())
+    if best < 0:
+        best = root_lire(tam, 0)
     cfg_ecrire(tam, CFG_MEILLEUR(), best)
     return decodage(p, best)
 
@@ -3443,6 +3475,11 @@ def pile_push(tam: Tampon, h: UInt):
         t_ecrire_u64(tam, OFF_PILE() + n * 8, h)
         cfg_ecrire(tam, CFG_PILE_N(), n + 1)
 
+def pile_pop(tam: Tampon):
+    let n = cfg_lire(tam, CFG_PILE_N())
+    if n > 0:
+        cfg_ecrire(tam, CFG_PILE_N(), n - 1)
+
 # ---------------------------------------------------------------------------
 # Commandes UCI
 # ---------------------------------------------------------------------------
@@ -3538,7 +3575,9 @@ def cmd_go(mots: Array[String], pos: Pos, t: Tables, tam: Tampon) -> Coup:
         if ms < 10:
             ms = 10
     let debut = monotonic_ns()
-    cfg_ecrire(tam, CFG_LIMITE_NS(), debut + ms * 1000000)
+    # marge de sécurité : on ne consomme que 75 % du temps alloué, l'horloge
+    # n'étant vérifiée que tous les 1024 nœuds
+    cfg_ecrire(tam, CFG_LIMITE_NS(), debut + (ms * 3 / 4) * 1000000)
     cfg_ecrire(tam, CFG_LIMITE_NOEUDS(), nodes)
     return chercher(pos, t, tam, prof_max)
 
@@ -3564,7 +3603,7 @@ def executer(mots: Array[String], pos: Pos, t: Tables, tam: Tampon) -> Resultat:
     let n = array_len[String](mots)
     let cmd = mots[0]
     if cmd == "uci":
-        afficher("id name Tomate 2.1 (TOM 1.6, logique Stockfish 10)\n")
+        afficher("id name Tomate 2.2 (TOM 1.6, logique Stockfish 10)\n")
         afficher("id author Vibe pour neonissart\n")
         afficher("option name Hash type spin default 64 min 1 max 1024\n")
         afficher("uciok\n")
