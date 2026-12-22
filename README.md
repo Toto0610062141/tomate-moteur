@@ -1,4 +1,4 @@
-# Tomate 2.2 — moteur d'échecs UCI en TOM 1.6, logique Stockfish 10
+# Tomate 2.3 — moteur d'échecs UCI en TOM 1.6, logique Stockfish 10
 
 Moteur d'échecs complet écrit en TOM 1.6 (compilé par `tomc` 2.0.0). La version
 2.0 garde le **générateur de coups de la v1.0.1, validé par perft** (byte-identique),
@@ -21,7 +21,7 @@ valeur (copie à l'écriture) impropre à une grande table mutée en place.
 ## Compilation
 
 ```sh
-tomc build src/moteur.tom --link src/aide.c -o moteur        # ou build.sh / build.bat
+tomc build src/tomate.tom --link src/aide.c -o tomate        # ou build.sh / build.bat
 ```
 
 Backends disponibles : `--backend c11` (défaut), `llvm`, `native`.
@@ -29,7 +29,7 @@ Backends disponibles : `--backend c11` (défaut), `llvm`, `native`.
 ## Utilisation (UCI)
 
 ```sh
-./moteur
+./tomate
 uci
 position startpos moves e2e4 e7e5
 go depth 10
@@ -38,7 +38,8 @@ quit
 
 Commandes extensions : `perft <n>` (depuis la position courante), `d` (affiche
 l'échiquier), `eval` (évaluation statique, en centipions, du point de vue du
-camp au trait).
+camp au trait), `bench` (vitesse mesurée : 100 000 nœuds sur chacune des 8
+positions témoins ci-dessous, affiche `nodes` / `ms` / `nps` par position).
 
 ## Vérification du générateur de coups : perft
 
@@ -74,6 +75,36 @@ Autres positions de test classiques :
   horloge vérifiée tous les 1024 nœuds avec marge de 25 % sur le temps alloué et
   meilleur coup de la dernière profondeur terminée toujours disponible, PV des
   lignes `info` remplie (entrée TT de la racine enfin écrite).
+- **v2.3** : quatre chantiers du retour d'épreuve 2.2 —
+  1. **horloge dans la quiescence** : `verifier_temps` en entrée de chaque nœud
+     de quiescence avec remontée immédiate si le temps est écoulé, test
+     d'arrêt à chaque coup de la boucle de quiescence, granularité 256 nœuds ;
+     porte : test de charge provoqué 20/20 dans le délai ;
+  2. **garde-fou positions illégales** : `position_legale` (un roi par camp,
+     pas de pion sur les rangs 1/8, ≤ 8 pions et ≤ 16 pièces par camp, camp
+     sans le trait non en échec) ; sur `go` illégal, réponse bornée en moins
+     d'une seconde (premier coup légal du camp au trait, sinon `bestmove 0000`)
+     sans lancer de recherche ;
+  3. **recalibration des ouvertures** : part positionnelle du score amortie de
+     1/5 à pleine ouverture (phase 128), 1/1 dès phase ≤ 100 (milieu/finale
+     inchangés), avec retenue de la magnitude minimale donc |eval 2.3| ≤ |eval
+     2.2| point par point : miroir exact et balayage toujours dans les bornes ;
+  4. **vitesse mesurée puis optimisée** : quiescence en une seule génération de
+     coups (au lieu de deux) à `qd == 0`, et commande `bench` sur positions
+     témoins pour chiffrer les nœuds/s avant/après.
+
+## Profilage vitesse (v2.3)
+
+Profil par inspection du code (postes dominants) : génération des coups légaux
+(`coups_legaux` = pseudo-légale + `faire` par coup pour le filtre d'échec) et
+évaluation complète (`evaluer`) à chaque nœud, copies de `Pos` (sémantique de
+valeur) dans `faire`, tris par insertion des listes de coups. La commande
+`bench` mesure le débit réel sur 8 positions témoins (startpos, Kiwipete,
+positions 3-6 de Chess Programming Wiki, une position tactique, une position
+de finale) : comparez les `nps` 2.2 vs 2.3 sur les mêmes positions, et vérifiez
+que `go depth N` donne le même meilleur coup et le même score à profondeur
+fixée (l'optimisation de la quiescence est neutre par construction : mêmes
+coups, mêmes scores, même ordre).
 
 ## Vérifications statiques effectuées avec tomc 2.0.0
 
