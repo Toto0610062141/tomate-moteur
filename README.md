@@ -109,8 +109,10 @@ Autres positions de test classiques :
      < 100 000 ;
   2. **audit des autres accumulateurs** : `perft` accumule de façon saturante
      (borne 9e18), les durées et nœuds lus dans `go` sont bornés (1 h, 1e15)
-     avant tout calcul d'échéance ; les hachages Zobrist sont en `UInt`
-     (xor + décalages < 64, aucun débordement possible par construction) ;
+     avant tout calcul d'échéance, le compteur de demi-coups du FEN est borné
+     à 1e6 (sinon `demi + 1` déborde dans `faire`) ; les hachages Zobrist sont
+     en `UInt` (xor + décalages < 64, aucun débordement possible par
+     construction) ;
   3. **test de non-régression** : `test_uci.sh` rejoue la partie complète du
      plantage depuis `startpos moves ...` puis le FEN direct, suivis du `go`
      du rapport : le moteur doit répondre un `bestmove` légal et quitter avec

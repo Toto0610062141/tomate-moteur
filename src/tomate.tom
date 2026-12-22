@@ -61,9 +61,11 @@ unsafe module
 #      quand la fenêtre est déjà pleine du côté du score — la boucle
 #      termine toujours, et toutes les additions d'ici restent < 100 000 ;
 #   2. audit des autres accumulateurs Int : perft accumule de façon
-#      saturante (borne 9e18), et les durées/nœuds lus dans `go` sont
-#      bornés (1 h, 1e15 nœuds) avant tout calcul d'échéance ; les hachages
-#      (UInt) ne débordent jamais par construction (xor/décalages < 64) ;
+#      saturante (borne 9e18), les durées/nœuds lus dans `go` sont bornés
+#      (1 h, 1e15 nœuds) avant tout calcul d'échéance, le compteur de
+#      demi-coups du FEN est borné à 1e6 (sinon `demi + 1` déborde dans
+#      faire) ; les hachages (UInt) ne débordent jamais par construction
+#      (xor/décalages < 64) ;
 #   3. test de non-régression ajouté dans test_uci.sh : la partie complète
 #      menant au plantage + le FEN direct, suivis de `go wtime 10000
 #      btime 10000 winc 100 binc 100` — le moteur doit répondre un bestmove
@@ -821,7 +823,12 @@ def pos_fen(fen: String, t: Tables) -> Result[Pos, String]:
     if array_len[String](champs) >= 5:
         match parse_int(champs[4]):
             Ok(v):
-                p.demi = v
+                # v2.4 : compteur de demi-coups borné à la lecture du FEN,
+                # sinon `p.demi + 1` dans faire/fere_nul déborderait (TOM-RUN-001)
+                if v > 1000000:
+                    p.demi = 1000000
+                else:
+                    p.demi = v
             Err(_):
                 p.demi = 0
     let mut h: UInt = 0x0
